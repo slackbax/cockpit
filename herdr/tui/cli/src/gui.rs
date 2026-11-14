@@ -2,6 +2,7 @@
 //! the app crates), `cockpit hub start` the mod runs, and `cockpit app install` that puts the layout, the mod and its
 //! keys into the Herdr app's home.
 
+use cockpit_core::platform;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -161,19 +162,22 @@ pub fn hub_start() {
 }
 
 fn alive(pid: u64) -> bool {
-    // SAFETY: kill with signal 0 only checks the process exists.
-    pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+    platform::alive(pid)
 }
 
-/// The hubs of this home: the one hub.json names and whoever holds the unix socket, which can be another one.
-fn hubs() -> Vec<u64> {
+/// The hubs of this home: the one hub.json names and, on Unix, whoever holds the socket, which can be another one.
+pub(crate) fn hubs() -> Vec<u64> {
     let named = files::load(&files::cache().join("hub.json")).and_then(|i| i["pid"].as_u64());
+    // there is no socket: the hubs of a home are the one hub.json names, and its lock admits no other.
+    #[cfg(unix)]
     let held = std::process::Command::new("lsof")
         .arg("-t")
         .arg(cockpit_core::hub::socket())
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
+    #[cfg(windows)]
+    let held = String::new();
     let mut pids: Vec<u64> = named.into_iter().chain(held.lines().filter_map(|l| l.trim().parse().ok())).collect();
     pids.sort_unstable();
     pids.dedup();
@@ -181,6 +185,7 @@ fn hubs() -> Vec<u64> {
     pids
 }
 
+#[cfg(unix)]
 fn is_hub(pid: u64) -> bool {
     let command = std::process::Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
@@ -190,11 +195,19 @@ fn is_hub(pid: u64) -> bool {
     command.trim_end().ends_with("cockpit hub")
 }
 
+/// Windows has no command line to read without WMI: the process image being a cockpit executable is the check, enough
+/// against a recycled pid because the pid comes from this home's hub.json.
+#[cfg(windows)]
+fn is_hub(pid: u64) -> bool {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_ascii_lowercase());
+    let ours = std::env::current_exe().ok().and_then(|p| name(&p));
+    platform::image(pid).is_some_and(|image| ours.is_some() && name(&image) == ours)
+}
+
 /// SIGTERM to each, then waits a few seconds for them to go.
 fn stop(pids: &[u64]) {
     for &pid in pids {
-        // SAFETY: a plain SIGTERM to a hub's own pid.
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        platform::terminate(pid);
     }
     let started = Instant::now();
     while pids.iter().any(|&p| alive(p)) && started.elapsed() < Duration::from_secs(3) {
@@ -323,7 +336,22 @@ fn place(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    if link { std::os::unix::fs::symlink(from, to) } else { std::fs::copy(from, to).map(|_| ()) }
+    #[cfg(unix)]
+    {
+        if link { platform::link_dir(from, to) } else { std::fs::copy(from, to).map(|_| ()) }
+    }
+    #[cfg(windows)]
+    {
+        if link && from.is_dir() {
+            platform::link_dir(from, to)
+        } else if link {
+            // A hard link needs no privilege and follows edits made in place; it goes stale when the source is replaced by a
+            // new file (as git does), and across volumes it fails: then a copy stands in.
+            std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+        } else {
+            std::fs::copy(from, to).map(|_| ())
+        }
+    }
 }
 
 /// Every file under a folder, folders followed, as paths relative to it.
@@ -344,11 +372,24 @@ fn install_env(vars: impl Iterator<Item = (String, String)>) -> Map<String, Valu
 }
 
 pub fn install(from: &Path, home: &Path, link: bool) -> Result<Vec<String>, String> {
+    install_with(from, home, link, &platform::shell())
+}
+
+/// `install` with the shell whose folder holds the unix tools the mod runs on Windows.
+fn install_with(from: &Path, home: &Path, link: bool, shell: &Path) -> Result<Vec<String>, String> {
     if !from.join("mods/cockpit/main.js").exists() {
         return Err(format!("no cockpit mod in {}: pass --from <the checkout's app folder>", from.display()));
     }
     let mut lines = Vec::new();
     let err = |e: std::io::Error| e.to_string();
+    // Resolved before anything is copied, so a failed install leaves the home as it was.
+    let unixbin = if cfg!(windows) {
+        // The mod's exec() takes no environment and resolves bare names through the app's PATH, which a stock Git for Windows does not extend.
+        let missing = || format!("no env.exe beside {}: install Git for Windows, or set COCKPIT_SH to its sh.exe", shell.display());
+        Some(unix_bin(shell).ok_or_else(missing)?)
+    } else {
+        None
+    };
     let mut layouts = Vec::new();
     tree(&from.join("layouts"), Path::new(""), &mut layouts);
     for rel in &layouts {
@@ -392,7 +433,10 @@ pub fn install(from: &Path, home: &Path, link: bool) -> Result<Vec<String>, Stri
     ));
     let exe = std::env::current_exe().map_err(err)?;
     let env = install_env(std::env::vars());
-    let info = json!({"bin": exe, "cache": files::cache(), "home": files::home(), "version": env!("CARGO_PKG_VERSION"), "env": env});
+    let mut info = json!({"bin": exe, "cache": files::cache(), "home": files::home(), "version": env!("CARGO_PKG_VERSION"), "env": env});
+    if let Some(unixbin) = &unixbin {
+        info["unixbin"] = json!(unixbin);
+    }
     files::write(&home.join("cockpit.json"), &info).map_err(err)?;
     let (keys, skipped) = merge_keys(&files::load(&home.join("keys.json")).unwrap_or(json!({})), &files::load(&from.join("keys.json")).unwrap_or(json!({})));
     files::write(&home.join("keys.json"), &keys).map_err(err)?;
@@ -405,6 +449,11 @@ pub fn install(from: &Path, home: &Path, link: bool) -> Result<Vec<String>, Stri
 /// Bindings cockpit replaced, as (section, key, command): an install takes out exactly these, so their key takes what
 /// cockpit binds there now, and a key the person bound themselves stays theirs.
 const RETIRED: &[(&str, &str, &str)] = &[("layout:cockpit-chat", "escape", "cockpit.stop"), ("layout:cockpit-chat", "shift-tab", "cockpit.mode")];
+/// The folder holding `env.exe`: beside `shell`, or in `usr/bin` of the Git folder when the shell is its `bin/sh.exe`.
+fn unix_bin(shell: &Path) -> Option<PathBuf> {
+    let dir = shell.parent()?;
+    [dir.to_path_buf(), dir.join("../usr/bin")].into_iter().find(|d| d.join("env.exe").is_file())
+}
 
 /// The person's keys with cockpit's added; a key they already bind to something else stays theirs: (section, key,
 /// their action) for each. A binding cockpit replaced (`RETIRED`) goes first.
@@ -463,6 +512,9 @@ mod tests {
         let vars = [("COCKPIT_HUB_FEED", "off"), ("COCKPIT_TEST_KEYS", "1"), ("COCKPIT_FRONTEND", "app"), ("HOME", "/h")];
         let env = install_env(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(Value::Object(env), json!({"COCKPIT_HUB_FEED": "off"}));
+    if let Some(unixbin) = &unixbin {
+        info["unixbin"] = json!(unixbin);
+    }
     }
 
     #[test]
@@ -495,5 +547,13 @@ mod tests {
         install(from.path(), home.path(), false).unwrap();
         assert!(!std::fs::symlink_metadata(home.path().join("mods/cockpit/ui.js")).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(home.path().join("themes/cockpit-chat.json")).unwrap(), "mine");
+
+        #[cfg(windows)]
+        {
+            let fresh = tempfile::tempdir().unwrap();
+            let failed = install_with(from.path(), fresh.path(), false, &fresh.path().join("nosh/sh.exe"));
+            assert!(failed.unwrap_err().contains("no env.exe"));
+            assert_eq!(std::fs::read_dir(fresh.path()).unwrap().count(), 0, "a failed install leaves the home untouched");
+        }
     }
 }
