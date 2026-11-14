@@ -29,6 +29,7 @@ pub mod notify;
 pub mod options;
 pub mod palette;
 pub mod peer;
+pub mod platform;
 pub mod pointed;
 pub mod resume;
 pub mod routines;
