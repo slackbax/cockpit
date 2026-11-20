@@ -529,8 +529,7 @@ impl Doctor {
         }
         #[cfg(windows)]
         let binary = std::env::current_exe().unwrap_or_else(|_| binary.to_path_buf());
-        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|")))
-            && !(cfg!(windows) && self.running("(^|/)cockpit hub$")) {
+        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|"))) && !(cfg!(windows) && self.running("(^|/)cockpit hub$")) {
             return;
         }
         if !self.running("(^|/)cockpit hub$") {

@@ -56,7 +56,7 @@ export async function openCode(file, { terminal, line } = {}) {
   const herdr = windows ? "herdr-app" : `${home()}/.local/bin/herdr-app`;
   // shortcut: a non-default HERDR_APP_HOME splits in the default home and falls back to run(), losing SHOWN; upgrade when exec gets an env option.
   const split = ["do", "pane.split", JSON.stringify(args)];
-  const r = await (windows ? exec(herdr, split) : exec(await hub.tool("env"), [`HERDR_APP_HOME=${appHome()}`, herdr, ...split])).catch(() => null);
+  const r = await (windows ? exec(herdr, split) : exec("env", [`HERDR_APP_HOME=${appHome()}`, herdr, ...split])).catch(() => null);
   const made = r?.code === 0 ? JSON.parse(r.stdout || "{}").pane : null;
   if (!made) run("pane.split", args);
   else if (tab) setShared(SHOWN, { ...(shared(SHOWN) ?? {}), [tab]: made });

@@ -1033,7 +1033,10 @@ impl Follow {
     pub fn read(&mut self) -> Option<&Transcript> {
         let meta = std::fs::metadata(&self.path).ok()?;
         let now = stamp(&meta);
+        #[cfg(unix)]
         let ident = identity(&meta);
+        #[cfg(windows)]
+        let ident = crate::platform::file_identity(&self.path);
         if self.ident != ident {
             (self.ident, self.stamp) = (ident, None);
         }
@@ -1075,6 +1078,7 @@ impl Follow {
 }
 
 /// A file's device and inode, where the system has them.
+#[cfg(unix)]
 fn identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {

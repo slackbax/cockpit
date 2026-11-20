@@ -52,7 +52,7 @@ pub fn working_in(repo: &str, agents: &Value) -> Vec<String> {
         .flatten()
         .take(AGENTS_AT_MOST)
         .filter_map(|a| {
-            let (handle, cwd) = (a["handle"].as_str()?, a["cwd"].as_str().filter(|c| c.starts_with('/'))?);
+            let (handle, cwd) = (a["handle"].as_str()?, a["cwd"].as_str().filter(|c| c.starts_with('/') || (cfg!(windows) && Path::new(c).is_absolute()))?);
             if !seen.contains_key(cwd) {
                 if looks >= LOOKS_AT_MOST || seen.len() >= AGENTS_AT_MOST * 4 {
                     return None;

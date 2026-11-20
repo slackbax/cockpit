@@ -15,6 +15,7 @@ mod herdr_config;
 mod home;
 mod hub_env;
 #[cfg(test)]
+#[cfg(unix)]
 mod hub_restart;
 mod launch;
 mod mapper;
@@ -286,7 +287,16 @@ fn setup_run(args: &[String]) {
     let [program, rest @ ..] = args else { proc::fail("cockpit setup-run <command> [args...]") };
     let status = std::process::Command::new(program).args(rest).status();
     let code = match status {
-        Ok(s) => s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(1)),
+        Ok(s) => {
+            #[cfg(unix)]
+            {
+                s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(1))
+            }
+            #[cfg(windows)]
+            {
+                s.code().unwrap_or(1)
+            }
+        }
         Err(e) => proc::fail(&format!("cockpit setup-run: {program}: {e}")),
     };
     std::process::exit(code);

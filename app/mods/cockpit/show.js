@@ -106,7 +106,6 @@ export default class Show {
       if (n !== null && text) this.answer(cx, n, "choice", text, text);
     });
     this.subscribe(cx);
-    cx.timer.every(1000, (cx) => this.tick(cx));
   }
 
   close() {

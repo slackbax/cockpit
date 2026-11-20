@@ -119,6 +119,7 @@ pub fn register() {
         build: |_, _| cockpit_core::usage::view(cockpit_core::seen::now_ms()),
         act: |_, _| None,
     });
+    #[cfg(unix)]
     crate::browser::hub::register();
     cockpit_core::usage::stream_from(|| cockpit_agents::session::keys().iter().filter_map(|k| cockpit_agents::session::summary(k)).collect());
 }
@@ -145,7 +146,10 @@ pub fn hub_start() {
         let _ = cockpit_core::hub::request(&json!({"op": "ping"}), Duration::from_secs(3));
         // A hub whose socket takes a connection is there, only slow to answer or to write hub.json: waited on, never
         // stopped.
+        #[cfg(unix)]
         let there = std::os::unix::net::UnixStream::connect(cockpit_core::hub::socket()).is_ok();
+        #[cfg(windows)]
+        let there = cockpit_core::hub::request_if_running(&json!({"op": "ping"}), Duration::from_secs(3)).is_ok();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(if there { 15 } else { 3 }) {
             if let Some(info) = files::load(&path).filter(|i| alive(i["pid"].as_u64().unwrap_or(0))) {
@@ -512,9 +516,40 @@ mod tests {
         let vars = [("COCKPIT_HUB_FEED", "off"), ("COCKPIT_TEST_KEYS", "1"), ("COCKPIT_FRONTEND", "app"), ("HOME", "/h")];
         let env = install_env(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(Value::Object(env), json!({"COCKPIT_HUB_FEED": "off"}));
-    if let Some(unixbin) = &unixbin {
-        info["unixbin"] = json!(unixbin);
     }
+
+    #[test]
+    fn the_unix_tools_folder_is_the_shells_when_env_is_beside_it() {
+        let dir = std::env::temp_dir().join(format!("cockpit-unixbin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unix_bin(&dir.join("sh.exe")), None);
+        std::fs::write(dir.join("env.exe"), "").unwrap();
+        assert_eq!(unix_bin(&dir.join("sh.exe")), Some(dir.clone()));
+        let git = dir.join("git");
+        std::fs::create_dir_all(git.join("bin")).unwrap();
+        std::fs::create_dir_all(git.join("usr/bin")).unwrap();
+        assert_eq!(unix_bin(&git.join("bin/sh.exe")), None);
+        std::fs::write(git.join("usr/bin/env.exe"), "").unwrap();
+        assert_eq!(unix_bin(&git.join("bin/sh.exe")), Some(git.join("bin/../usr/bin")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_file_follows_edits_to_its_source_in_place() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from.json"), dir.path().join("deep/to.json"));
+        std::fs::write(&from, "one").unwrap();
+        place(&from, &to, true).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&from).unwrap().write_all(b"+two").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "one+two");
+        // A source replaced by a new file leaves the link on the old content; placing again links the new one.
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&from, "three").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "one+two");
+        place(&from, &to, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "three");
     }
 
     #[test]
