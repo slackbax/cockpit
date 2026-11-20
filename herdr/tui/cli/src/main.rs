@@ -134,6 +134,7 @@ fn main() {
     let args = match take_env(&all) {
         Ok((vars, rest)) => {
             for (key, value) in vars {
+                // SAFETY: nothing has started a thread yet; main is still single-threaded here.
                 unsafe { std::env::set_var(key, value) };
             }
             rest.to_vec()
