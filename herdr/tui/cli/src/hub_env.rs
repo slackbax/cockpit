@@ -139,7 +139,8 @@ pub fn settle() {
         }
         #[cfg(windows)]
         {
-            cockpit_core::platform::account_environment().unwrap_or_default()
+            // Unreadable account env: settle on the starter's, still less never(); an empty one leaves no SystemRoot or Path.
+            cockpit_core::platform::account_environment().unwrap_or_else(|| starter.clone())
         }
     }) else {
         return;
