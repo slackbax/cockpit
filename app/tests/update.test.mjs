@@ -16,7 +16,7 @@ const VIEW = {
 };
 
 /** update.js on a fake hub and Herdr: `acts` every hub action, `ran` every Herdr command, `notices` the toasts. */
-async function fixture({ layout = "cockpit", view = VIEW, saveWait = null } = {}) {
+async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, updateResult = { code: 0, stdout: "", stderr: "" } } = {}) {
   const acts = [], ran = [], notices = [], overlays = [], closed = [];
   const shared = { layout };
   const context = createContext({ console });
@@ -41,7 +41,7 @@ async function fixture({ layout = "cockpit", view = VIEW, saveWait = null } = {}
       install: async () => ({ cache: "/tmp/acme-cache", version: "0.41.0" }),
       sleep: async () => {},
       openUrl: () => {},
-      cockpit: async () => ({ code: 0, stdout: "", stderr: "" }),
+      cockpit: async () => updateResult,
     },
   };
   const sources = new Map(), modules = new Map();
@@ -245,4 +245,19 @@ test("Skip waits for an in-flight Save so the layout offer stays open", async ()
   assert.equal(dialog.saving, false);
   assert.equal(dialog.steps[dialog.at], "layout");
   assert.deepEqual(f.closed, [], "the person still gets the layout offer");
+});
+
+
+test("the update dialog shows a refused Windows update without following an install", async () => {
+  const message = "Automatic update unavailable on the Windows build";
+  const f = await fixture({ updateResult: { code: 1, stdout: "", stderr: `${message}\n` } });
+  const dialog = new f.update.default({});
+  dialog.phase = "notes";
+  dialog.state = { current: "0.40.3", latest: "0.41.0", notes: [] };
+  const c = cx();
+  dialog.start(c);
+  await Promise.all(c.tasks);
+  assert.equal(dialog.phase, "notes");
+  assert.equal(dialog.error, message);
+  assert.equal(f.shared["cockpit.update.flow"], null);
 });

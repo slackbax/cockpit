@@ -379,7 +379,7 @@ impl Doctor {
             has_herdr: false,
             app: None,
         };
-        doctor.has_herdr = cfg!(not(windows)) && doctor.succeeds(&[&doctor.herdr, "--version"]);
+        doctor.has_herdr = cfg!(not(windows)) && !doctor.output(&[&doctor.herdr, "--version"]).is_empty();
         doctor.app = doctor.which("herdr-app");
         doctor
     }
@@ -388,9 +388,10 @@ impl Doctor {
         self.settings.as_ref().unwrap_or(&Value::Null)
     }
 
-    /// `sh <the link>/<name>`, the link quoted as a shell reads it.
+    /// A script command with its directory quoted as a shell reads it.
     fn script(&self, name: &str) -> String {
-        format!("sh {}/{name}", quote(&self.link.to_string_lossy()))
+        let dir = if cfg!(windows) { &self.root } else { &self.link };
+        format!("sh {}/{name}", quote(&dir.to_string_lossy()))
     }
 
     /// `--json`: the checks, the steps of getting started they make and the agents.
@@ -576,7 +577,7 @@ impl Doctor {
     fn folders(&self) {
         if cfg!(windows) {
             ok("install.plugin", "Legacy herdr TUI plugin: not applicable to the Windows app");
-            if self.link.join("cockpit.sh").is_file() {
+            if self.root.join("cockpit.sh").is_file() {
                 ok("install.link", "Windows app scripts are installed");
             } else {
                 fail("install.link", "Windows app scripts are missing; repair the Windows port installation");
@@ -1727,7 +1728,7 @@ mod tests {
     fn windows_doctor(dir: &Path) -> Doctor {
         Doctor {
             root: dir.into(),
-            link: dir.into(),
+            link: dir.join("missing-link"),
             registered: String::new(),
             cache: dir.into(),
             settings: Some(json!({})),
@@ -1755,6 +1756,7 @@ mod tests {
         assert!(checks[0].message.contains("not applicable to the Windows app"));
         assert_eq!(checks[1].status, "fail");
         assert!(checks.iter().all(|c| c.fix.is_none() && !c.message.contains("ln -")));
+        assert_ne!(doctor.root, doctor.link);
         std::fs::write(dir.path().join("cockpit.sh"), "").unwrap();
         doctor.folders();
         assert!(taken().iter().all(|c| c.status == "pass"));
