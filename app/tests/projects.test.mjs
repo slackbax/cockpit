@@ -76,3 +76,103 @@ test("Windows panels normalize hub paths and use the installed shell for folder 
   assert.equal(calls[0][1].at(-1), "C:/acme");
   assert.deepEqual(Array.from(tree.entries.get("C:/acme"), (e) => [e.name, e.dir]), [["api", true], ["notes.txt", false]]);
 });
+
+test("Windows path sources normalize drive, UNC, mixed and spaced paths while Unix spelling stays intact", async () => {
+  for (const platform of ["windows", "linux", "macos"]) {
+    for (const [path, windows] of [
+      ["C:\\", "C:/"], ["c:/", "c:/"], ["\\\\server\\share\\acme\\", "//server/share/acme/"],
+      ["C:\\acme/api\\", "C:/acme/api/"], ["C:\\acme work\\api", "C:/acme work/api"], ["/acme/back\\slash", "/acme/back/slash"],
+    ]) {
+      const projects = await load("projects.js", { herdr: {
+        window: () => ({ platform }), shared: () => ({ cwd: path, repos: [{ path, name: "api" }] }),
+      } });
+      const expected = platform === "windows" ? windows : path;
+      assert.equal(projects.where().cwd, expected);
+      assert.equal(projects.where().repos[0].path, expected);
+    }
+  }
+});
+
+test("Windows pane, focus, space and git fallback paths share separators and trim CRLF", async () => {
+  for (const source of ["pane", "focus", "space"]) {
+    const path = "c:\\acme work\\api";
+    const projects = await load("projects.js", { herdr: {
+      window: () => ({ platform: "windows" }), shared: () => null,
+      spaces: () => [{ active: true, folder: path }],
+      focused: () => source === "pane" ? { pane: "p1" } : source === "focus" ? { cwd: path } : null,
+      panes: () => [{ pane: "p1", cwd: path }],
+      exec: async (program, args, options) => {
+        assert.equal(program, "git");
+        assert.equal(options.cwd, "c:/acme work/api");
+        return { code: 0, stdout: "c:\\acme work\\api\r\n" };
+      },
+    } });
+    assert.equal(projects.where().cwd, "c:/acme work/api");
+    const repos = await projects.reposOf(projects.where());
+    assert.equal(repos[0].path, "c:/acme work/api");
+    assert.equal(repos[0].name, "api");
+  }
+});
+
+test("Files awaits shell lookup, preserves path arguments and fails closed without Git tools", async () => {
+  for (const missing of [false, true]) {
+    for (const path of ["C:/", "c:/acme work/api/", "//server/share/acme", "C:/acme/api"]) {
+      const calls = [];
+      const hub = await load("hub.js", {
+        net: { default: {} },
+        herdr: {
+          window: () => ({ platform: "windows" }), appHome: () => "C:/acme/herdr",
+          readTextFile: async () => JSON.stringify(missing ? {} : { unixbin: "C:/Program Files/Git/usr/bin" }),
+        },
+      });
+      const files = await load("files.js", {
+        herdr: { exec: async (...args) => { calls.push(args); return { code: 0, stdout: "f\0notes.txt\0d\0api\0" }; } },
+        "./hub.js": { tool: hub.tool },
+        "./projects.js": { where: () => ({ cwd: path, repos: [] }), whereKey: () => path, reposOf: async () => [] },
+      });
+      let pending;
+      const cx = { spawn: (run) => { pending = run(cx); }, notify() {}, timer: { every() {} } };
+      const tree = new files.default();
+      tree.init({}, cx);
+      await pending;
+      assert.equal(calls.length, missing ? 0 : 1);
+      if (!missing) {
+        assert.equal(calls[0][0], "C:/Program Files/Git/usr/bin/sh.exe");
+        assert.equal(calls[0][1].at(-1), path);
+        assert.deepEqual(Array.from(tree.entries.get(path), (e) => [e.name, e.dir]), [["api", true], ["notes.txt", false]]);
+      }
+    }
+  }
+  const unix = await load("hub.js", { net: { default: {} }, herdr: { window: () => ({ platform: "linux" }) } });
+  assert.equal(await unix.tool("sh"), "sh");
+});
+
+test("Windows Files treats repositories below a drive root as descendants", async () => {
+  const projects = await load("projects.js", { herdr: {
+    window: () => ({ platform: "windows" }), shared: () => ({ cwd: "C:\\", repos: [{ path: "C:\\acme\\api" }] }),
+  } });
+  const files = await load("files.js");
+  const w = projects.where();
+  assert.deepEqual(Array.from(files.pathsTo(w.cwd, w.repos)), ["C:/acme", "C:/acme/api"]);
+  assert.equal(files.outside(w.cwd, w.repos).length, 0);
+});
+
+test("Windows Files compares drive letters and directory names without case sensitivity", async () => {
+  const projects = await load("projects.js", { herdr: {
+    window: () => ({ platform: "windows" }), shared: () => ({ cwd: "c:\\acme", repos: [{ path: "C:\\ACME\\apps\\api" }] }),
+  } });
+  const files = await load("files.js");
+  const w = projects.where();
+  assert.equal(files.outside(w.cwd, w.repos).length, 0);
+  assert.equal(files.pathsTo(w.cwd, w.repos).size, 2);
+});
+
+test("Windows Files treats a trailing folder separator as the same root", async () => {
+  const projects = await load("projects.js", { herdr: {
+    window: () => ({ platform: "windows" }), shared: () => ({ cwd: "C:\\acme\\", repos: [{ path: "C:\\acme\\apps\\api" }] }),
+  } });
+  const files = await load("files.js");
+  const w = projects.where();
+  assert.equal(files.outside(w.cwd, w.repos).length, 0);
+  assert.equal(files.pathsTo(w.cwd, w.repos).size, 2);
+});

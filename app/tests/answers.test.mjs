@@ -294,3 +294,18 @@ test("a mode that runs tools without asking waits for a yes about its own sessio
   assert.equal(acts.length, before, "a used or guessed key sets nothing");
   assert.equal(chat.confirm?.mode, "acceptEdits", "it asks instead");
 });
+
+test("a terminal mode confirmation names the Windows folder by its basename", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  const chat = Object.create(mod.Chat.prototype);
+  Object.assign(chat, {
+    session: () => null,
+    row: () => ({ terminal: "app:t41", title: "Fix ENG-412", cwd: "C:\\acme\\api" }),
+    value: { session: { switch: { mode: true } } },
+    cancelFocus: { focus() {} },
+  });
+  const { cx } = context();
+  chat.askMode("auto", null, cx);
+  assert.equal(chat.confirm.folder, "api");
+  assert.equal(chat.confirm.key, "app:t41");
+});
