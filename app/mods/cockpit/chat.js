@@ -859,7 +859,7 @@ export default class Chat {
       const first = live ? (live.title ?? live.messages?.find((m) => m.role === "user")?.text?.split("\n")[0] ?? "") : (row.title ?? "");
       const asked = first.length > 60 ? `${first.slice(0, 59).trimEnd()}…` : first;
       const cwd = live ? live.cwd : row.cwd;
-      this.confirm = { mode, key: live ? live.key : row.terminal, ...(live ? {} : { terminal: true }), title: asked || "This session", folder: String(cwd ?? "").split("/").pop() };
+      this.confirm = { mode, key: live ? live.key : row.terminal, ...(live ? {} : { terminal: true }), title: asked || "This session", folder: String(cwd ?? "").split(/[\\/]/).pop() };
       this.cancelFocus.focus();
     } else if (live) this.sessionAct("mode", { mode }, cx);
     else this.terminalAct("mode", { mode }, cx, row.terminal);

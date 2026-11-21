@@ -309,3 +309,19 @@ test("a terminal mode confirmation names the Windows folder by its basename", as
   assert.equal(chat.confirm.folder, "api");
   assert.equal(chat.confirm.key, "app:t41");
 });
+
+
+test("driven mode confirmations name folders with either path separator", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  for (const cwd of ["C:\\acme\\api", "C:/acme\\api", "/acme/api"]) {
+    const chat = Object.create(mod.Chat.prototype);
+    Object.assign(chat, {
+      session: () => ({ key: "claude:demo-421", title: "Fix ENG-412", cwd }),
+      cancelFocus: { focus() {} },
+    });
+    const { cx } = context();
+    chat.askMode("auto", null, cx);
+    assert.equal(chat.confirm.folder, "api");
+    assert.equal(chat.confirm.key, "claude:demo-421");
+  }
+});
