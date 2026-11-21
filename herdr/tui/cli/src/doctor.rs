@@ -347,7 +347,7 @@ impl Doctor {
         #[cfg(windows)]
         let root = root.to_string_lossy().strip_prefix("\\\\?\\").map_or(root.clone(), PathBuf::from);
         let link = files::config_dir().join("herdr");
-        let plugins = load(&home.join(".config/herdr/plugins.json")).unwrap_or(Value::Null);
+        let plugins = if cfg!(windows) { Value::Null } else { load(&home.join(".config/herdr/plugins.json")).unwrap_or(Value::Null) };
         let registered = values(&plugins).filter(|p| p["plugin_id"] == "cockpit").map(|p| raw(&p["plugin_root"])).collect::<Vec<_>>().join("\n");
         // herdr installs each update in a new folder: only the folder its registry names moves the link.
         if registered == root.to_string_lossy() && readlink(&link) != registered {
@@ -379,7 +379,7 @@ impl Doctor {
             has_herdr: false,
             app: None,
         };
-        doctor.has_herdr = !doctor.output(&[&doctor.herdr, "--version"]).is_empty();
+        doctor.has_herdr = cfg!(not(windows)) && doctor.succeeds(&[&doctor.herdr, "--version"]);
         doctor.app = doctor.which("herdr-app");
         doctor
     }
@@ -555,6 +555,9 @@ impl Doctor {
     /// The `cockpit` a shell runs, which has to go through the link: an update installs in a new folder and prunes the
     /// one a link named.
     fn binary_link(&self) {
+        if cfg!(windows) {
+            return;
+        }
         let bin = files::home().join(".local/bin/cockpit");
         if std::fs::symlink_metadata(&bin).is_err() {
             return;
@@ -571,6 +574,15 @@ impl Doctor {
     }
 
     fn folders(&self) {
+        if cfg!(windows) {
+            ok("install.plugin", "Legacy herdr TUI plugin: not applicable to the Windows app");
+            if self.link.join("cockpit.sh").is_file() {
+                ok("install.link", "Windows app scripts are installed");
+            } else {
+                fail("install.link", "Windows app scripts are missing; repair the Windows port installation");
+            }
+            return;
+        }
         let registered = &self.registered;
         let at = quote(registered);
         if !self.has_herdr {
@@ -765,9 +777,20 @@ impl Doctor {
         let update = load(&self.cache.join("update.json")).unwrap_or(Value::Null);
         let latest = if truthy(&update["latest"]) { raw(&update["latest"]) } else { String::new() };
         if !latest.is_empty() && !installed.is_empty() && latest != installed && newest(&latest, &installed) == latest {
-            warn("claude.update", &format!("cockpit {latest} is published → {}", self.script("update.sh"))).run(self.script("update.sh"));
+            self.update_available(&latest);
         }
         installed
+    }
+
+    fn update_available(&self, latest: &str) {
+        if cfg!(windows) {
+            warn(
+                "claude.update",
+                &format!("Upstream cockpit {latest} is available; this Windows build requires a separate port. Automatic update unavailable."),
+            );
+        } else {
+            warn("claude.update", &format!("cockpit {latest} is published → {}", self.script("update.sh"))).run(self.script("update.sh"));
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -962,6 +985,10 @@ impl Doctor {
 
     fn notifications(&self) {
         if self.settings.is_none() || !is_true(or(&self.set()["notifications"], &Value::Bool(true))) {
+            return;
+        }
+        if cfg!(windows) {
+            ok("notifications.allowed", "Notifications use Herdr app toasts; native Windows notifications are unavailable");
             return;
         }
         let build = format!("{}/notifier/build.sh", self.root.display());
@@ -1695,6 +1722,70 @@ mod tests {
 
     /// The checks list is global: tests that fill it run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    fn windows_doctor(dir: &Path) -> Doctor {
+        Doctor {
+            root: dir.into(),
+            link: dir.into(),
+            registered: String::new(),
+            cache: dir.into(),
+            settings: Some(json!({})),
+            settings_path: dir.join("config.json"),
+            config: None,
+            herdr: "herdr".into(),
+            path: String::new(),
+            now: 0,
+            has_herdr: true,
+            app: None,
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_app_skips_legacy_plugin_and_keeps_script_validation() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let doctor = windows_doctor(dir.path());
+        checks_reset();
+        doctor.folders();
+        doctor.binary_link();
+        let checks = taken();
+        assert_eq!(checks.len(), 2);
+        assert!(checks[0].message.contains("not applicable to the Windows app"));
+        assert_eq!(checks[1].status, "fail");
+        assert!(checks.iter().all(|c| c.fix.is_none() && !c.message.contains("ln -")));
+        std::fs::write(dir.path().join("cockpit.sh"), "").unwrap();
+        doctor.folders();
+        assert!(taken().iter().all(|c| c.status == "pass"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_upstream_update_has_no_automatic_fix() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        checks_reset();
+        windows_doctor(dir.path()).update_available("9.9.9");
+        let c = taken().pop().unwrap();
+        assert_eq!(c.status, "warn");
+        assert!(c.message.contains("Upstream cockpit 9.9.9") && c.message.contains("Automatic update unavailable."));
+        assert!(c.fix.is_none() && !c.message.contains("update.sh") && !c.message.contains('→'));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_notifications_need_no_linux_dependency() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        checks_reset();
+        windows_doctor(dir.path()).notifications();
+        let checks = taken();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, "pass");
+        assert!(checks[0].message.contains("Herdr app toasts"));
+        assert!(checks[0].fix.is_none());
+    }
 
     #[test]
     fn a_document_stamped_before_any_data_says_its_failure_not_an_age() {
