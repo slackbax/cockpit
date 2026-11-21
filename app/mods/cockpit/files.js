@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
-import { exec } from "herdr";
+import { exec, window as win } from "herdr";
 import { tokens, TEXT, RADIUS, Icon } from "./ui.js";
 import { openCode } from "./code.js";
 import { tool } from "./hub.js";
@@ -12,6 +12,17 @@ import { where, whereKey, reposOf, statusOf } from "./projects.js";
 
 /** The most entries listed in one folder. */
 const PER_FOLDER = 500;
+
+/** Windows folder names share separators and omit trailing separators except at a bare root. */
+const folderPath = (path) => {
+  if (win()?.platform !== "windows" || !path) return path;
+  const slash = path.replace(/\\/g, "/");
+  return /^(?:[a-z]:)?\/$/i.test(slash) ? slash : slash.replace(/\/+$/, "");
+};
+
+/** Windows path identity ignores case; displayed paths keep their spelling. */
+const pathKey = (path) => win()?.platform === "windows" ? folderPath(path)?.toLowerCase() : path;
+const below = (path) => path.endsWith("/") ? path : `${path}/`;
 
 /** Lists a folder, folders first: [{name, dir}], `.git` left out. */
 async function listing(path) {
@@ -35,12 +46,14 @@ export function marksOf(changes) {
   const files = new Map();
   const under = new Map();
   for (const { root, files: list } of changes) {
+    const base = folderPath(root);
     for (const f of list) {
-      const path = `${root}/${f.path}`;
-      files.set(path, f.status);
-      for (let dir = path.slice(0, path.lastIndexOf("/")); dir.length >= root.length; dir = dir.slice(0, dir.lastIndexOf("/"))) {
-        under.set(dir, (under.get(dir) ?? 0) + 1);
-        if (dir === root) break;
+      const path = `${below(base)}${f.path}`;
+      files.set(pathKey(path), f.status);
+      for (let dir = path; dir.length > base.length;) {
+        dir = dir.slice(0, dir.lastIndexOf("/"));
+        if (dir.length < base.length) dir = base;
+        under.set(pathKey(dir), (under.get(pathKey(dir)) ?? 0) + 1);
       }
     }
   }
@@ -50,14 +63,17 @@ export function marksOf(changes) {
 /** The folders to open for the repositories the agent works in: the way down from `root` to each under it, and each. */
 export function pathsTo(root, repos) {
   const open = new Set();
-  for (const { path } of repos) {
-    if (!path.startsWith(`${root}/`)) {
+  root = folderPath(root);
+  const prefix = below(root);
+  for (const repo of repos) {
+    const path = folderPath(repo.path);
+    if (!pathKey(path).startsWith(below(pathKey(root)))) {
       open.add(path);
       continue;
     }
     let dir = root;
-    for (const part of path.slice(root.length + 1).split("/")) {
-      dir = `${dir}/${part}`;
+    for (const part of path.slice(prefix.length).split("/")) {
+      dir = `${below(dir)}${part}`;
       open.add(dir);
     }
   }
@@ -66,7 +82,7 @@ export function pathsTo(root, repos) {
 
 /** The repositories the agent works in outside `root`: listed above its tree, each as a folder of its own. */
 export function outside(root, repos) {
-  return (repos ?? []).filter((r) => r.path !== root && !r.path.startsWith(`${root}/`));
+  return (repos ?? []).filter((r) => pathKey(r.path) !== pathKey(root) && !pathKey(r.path).startsWith(below(pathKey(root))));
 }
 
 export default class Files {
@@ -92,7 +108,7 @@ export default class Files {
         this.open = new Set();
       }
       // The way to each repository the agent works in opens, its own folder too.
-      for (const dir of pathsTo(w.cwd ?? "", w.repos)) this.open.add(dir);
+      for (const dir of pathsTo(w.cwd ?? "", w.repos)) this.open.add(pathKey(dir));
     }
     if (!this.root || this.loading) return;
     this.loading = true;
@@ -102,8 +118,8 @@ export default class Files {
         for (const dir of [root, ...this.open]) {
           const list = await listing(dir).catch(() => null);
           if (this.root !== root) return;
-          if (list) this.entries.set(dir, list);
-          else if (dir !== root) this.open.delete(dir);
+          if (list) this.entries.set(pathKey(dir), list);
+          else if (dir !== root) this.open.delete(pathKey(dir));
         }
         const repos = await reposOf({ cwd: root, repos: this.repos });
         const changes = [];
@@ -126,17 +142,17 @@ export default class Files {
 
   /** Opens or closes a folder, by its full path; an opened one is listed now. */
   toggle(dir, cx) {
-    if (this.open.has(dir)) {
-      for (const f of [...this.open]) if (f === dir || f.startsWith(`${dir}/`)) this.open.delete(f);
+    if (this.open.has(pathKey(dir))) {
+      for (const f of [...this.open]) if (f === pathKey(dir) || f.startsWith(below(pathKey(dir)))) this.open.delete(f);
       return cx.notify();
     }
-    this.open.add(dir);
+    this.open.add(pathKey(dir));
     const root = this.root;
     cx.spawn(async (cx) => {
       const list = await listing(dir).catch(() => null);
       if (this.root !== root) return;
-      if (list) this.entries.set(dir, list);
-      else this.open.delete(dir);
+      if (list) this.entries.set(pathKey(dir), list);
+      else this.open.delete(pathKey(dir));
       cx.notify();
     });
     cx.notify();
@@ -149,16 +165,16 @@ export default class Files {
   rows() {
     const out = [];
     const walk = (dir, depth) => {
-      for (const e of this.entries.get(dir) ?? []) {
-        const path = `${dir}/${e.name}`;
+      for (const e of this.entries.get(pathKey(dir)) ?? []) {
+        const path = `${below(folderPath(dir))}${e.name}`;
         out.push({ ...e, path, depth });
-        if (e.dir && this.open.has(path)) walk(path, depth + 1);
+        if (e.dir && this.open.has(pathKey(path))) walk(path, depth + 1);
       }
     };
     const home = this.root?.match(/^\/(Users|home)\/[^/]+/)?.[0];
     for (const r of outside(this.root, this.repos)) {
       out.push({ name: home && r.path.startsWith(`${home}/`) ? `~${r.path.slice(home.length)}` : r.path, dir: true, path: r.path, depth: 0 });
-      if (this.open.has(r.path)) walk(r.path, 1);
+      if (this.open.has(pathKey(r.path))) walk(r.path, 1);
     }
     walk(this.root, 0);
     return out;
@@ -166,13 +182,13 @@ export default class Files {
 
   render(_cx) {
     const k = tokens();
-    const repos = new Set((this.repos ?? []).map((r) => r.path));
+    const repos = new Set((this.repos ?? []).map((r) => pathKey(r.path)));
     const colour = { A: k.success, M: k.blocked, D: k.destructive, U: k.destructive };
     const row = (e) => {
       const abs = e.path;
-      const status = this.marks.files.get(abs);
-      const changed = this.marks.under.get(abs) ?? 0;
-      const worked = e.dir && repos.has(abs);
+      const status = this.marks.files.get(pathKey(abs));
+      const changed = this.marks.under.get(pathKey(abs)) ?? 0;
+      const worked = e.dir && repos.has(pathKey(abs));
       return h_flex()
         .id(`file-${abs}`)
         .h(26)
@@ -189,7 +205,7 @@ export default class Files {
         .hover((s) => s.bg(k.accent))
         .tooltip(worked ? `${abs} — the agent works here` : abs)
         .on_click((_e, cx) => (e.dir ? this.toggle(abs, cx) : openCode(abs)))
-        .child(div().w(12).flex_none().when(e.dir, (el) => el.child(Icon(this.open.has(abs) ? "chevron-down" : "chevron-right", { size: 12, color: k.dim }))))
+        .child(div().w(12).flex_none().when(e.dir, (el) => el.child(Icon(this.open.has(pathKey(abs)) ? "chevron-down" : "chevron-right", { size: 12, color: k.dim }))))
         .child(Icon(e.dir ? (worked ? "folder-git" : "folder") : "file-text", { size: 13, color: worked ? k.foreground : k.dim }))
         .child(div().flex_1().min_w(0).truncate().when(worked, (el) => el.font_medium()).child(e.name))
         .when(e.dir && changed > 0, (el) => el.child(div().flex_none().text_size(TEXT.xs).text_color(k.blocked).child(String(changed))))

@@ -151,7 +151,7 @@ test("Windows Files treats repositories below a drive root as descendants", asyn
   const projects = await load("projects.js", { herdr: {
     window: () => ({ platform: "windows" }), shared: () => ({ cwd: "C:\\", repos: [{ path: "C:\\acme\\api" }] }),
   } });
-  const files = await load("files.js");
+  const files = await load("files.js", { herdr: { window: () => ({ platform: "windows" }) } });
   const w = projects.where();
   assert.deepEqual(Array.from(files.pathsTo(w.cwd, w.repos)), ["C:/acme", "C:/acme/api"]);
   assert.equal(files.outside(w.cwd, w.repos).length, 0);
@@ -161,7 +161,7 @@ test("Windows Files compares drive letters and directory names without case sens
   const projects = await load("projects.js", { herdr: {
     window: () => ({ platform: "windows" }), shared: () => ({ cwd: "c:\\acme", repos: [{ path: "C:\\ACME\\apps\\api" }] }),
   } });
-  const files = await load("files.js");
+  const files = await load("files.js", { herdr: { window: () => ({ platform: "windows" }) } });
   const w = projects.where();
   assert.equal(files.outside(w.cwd, w.repos).length, 0);
   assert.equal(files.pathsTo(w.cwd, w.repos).size, 2);
@@ -171,8 +171,48 @@ test("Windows Files treats a trailing folder separator as the same root", async 
   const projects = await load("projects.js", { herdr: {
     window: () => ({ platform: "windows" }), shared: () => ({ cwd: "C:\\acme\\", repos: [{ path: "C:\\acme\\apps\\api" }] }),
   } });
-  const files = await load("files.js");
+  const files = await load("files.js", { herdr: { window: () => ({ platform: "windows" }) } });
   const w = projects.where();
   assert.equal(files.outside(w.cwd, w.repos).length, 0);
   assert.equal(files.pathsTo(w.cwd, w.repos).size, 2);
+});
+
+
+test("Windows Files opens listed folders across case differences and keeps their display spelling", async () => {
+  const files = await load("files.js", { herdr: { window: () => ({ platform: "windows" }) } });
+  const tree = new files.default();
+  tree.root = "c:/Acme/";
+  tree.repos = [{ path: "C:/ACME/Apps/API/" }, { path: "C:/Acme-other/web" }];
+  tree.open = new Set(Array.from(files.pathsTo(tree.root, tree.repos), (path) => path.toLowerCase()));
+  tree.entries = new Map([
+    ["c:/acme", [{ name: "apps", dir: true }]],
+    ["c:/acme/apps", [{ name: "Api", dir: true }]],
+    ["c:/acme/apps/api", [{ name: "Quota.ex", dir: false }]],
+  ]);
+  assert.deepEqual(Array.from(tree.rows(), (row) => row.path), ["C:/Acme-other/web", "c:/Acme/apps", "c:/Acme/apps/Api", "c:/Acme/apps/Api/Quota.ex"]);
+  const marks = files.marksOf([{ root: "C:/ACME/Apps/API", files: [{ path: "quota.ex", status: "M" }] }]);
+  assert.equal(marks.files.get("c:/acme/apps/api/quota.ex"), "M");
+  assert.equal(marks.under.get("c:/acme/apps/api"), 1);
+  tree.toggle("c:/Acme/apps", { notify() {} });
+  assert.equal(tree.open.has("c:/acme/apps/api"), false);
+});
+
+test("Files preserves Unix path case and Windows UNC ancestry boundaries", async () => {
+  const unix = await load("files.js", { herdr: { window: () => ({ platform: "linux" }) } });
+  assert.equal(unix.outside("/acme", [{ path: "/ACME/api" }]).length, 1);
+  assert.deepEqual(Array.from(unix.pathsTo("/acme", [{ path: "/ACME/api" }])), ["/ACME/api"]);
+  const windows = await load("files.js", { herdr: { window: () => ({ platform: "windows" }) } });
+  const tree = new windows.default();
+  tree.root = "C:/";
+  tree.repos = [{ path: "C:/Acme/API" }];
+  tree.open = new Set(Array.from(windows.pathsTo(tree.root, tree.repos), (p) => p.toLowerCase()));
+  tree.entries = new Map([["c:/", [{ name: "Acme", dir: true }]], ["c:/acme", [{ name: "API", dir: true }]]]);
+  assert.deepEqual(Array.from(tree.rows(), (r) => r.path), ["C:/Acme", "C:/Acme/API"]);
+  assert.equal(windows.marksOf([{ root: "C:/", files: [{ path: "Quota.ex", status: "M" }] }]).under.get("c:/"), 1);
+  tree.root = null;
+  tree.repos = [];
+  assert.deepEqual(Array.from(tree.rows()), []);
+  const repos = [{ path: "//SERVER/Share/Acme/API/" }, { path: "//server/share-other/api" }];
+  assert.deepEqual(Array.from(windows.pathsTo("//server/share/", repos)), ["//server/share/Acme", "//server/share/Acme/API", "//server/share-other/api"]);
+  assert.deepEqual(Array.from(windows.outside("//server/share/", repos), (r) => r.path), ["//server/share-other/api"]);
 });
