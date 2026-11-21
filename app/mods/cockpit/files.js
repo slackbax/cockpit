@@ -7,6 +7,7 @@ import { h_flex, v_flex, Scrollbar } from "gpui-base";
 import { exec } from "herdr";
 import { tokens, TEXT, RADIUS, Icon } from "./ui.js";
 import { openCode } from "./code.js";
+import { tool } from "./hub.js";
 import { where, whereKey, reposOf, statusOf } from "./projects.js";
 
 /** The most entries listed in one folder. */
@@ -18,7 +19,7 @@ async function listing(path) {
     'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -ge ' +
     PER_FOLDER +
     ' ] && break; done; test -d "$1"';
-  const r = await exec("sh", ["-c", script, "files", path]);
+  const r = await exec(await tool("sh"), ["-c", script, "files", path]);
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const parts = r.stdout.split("\0");
   const out = [];

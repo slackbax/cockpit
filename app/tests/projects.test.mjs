@@ -53,3 +53,26 @@ test("a status entry reads as one letter: conflicts, deletions, additions and ne
   const projects = await load("projects.js");
   assert.deepEqual(["UU", " D", "??", "A ", " M", "AA"].map(projects.statusLetter), ["U", "D", "A", "A", "M", "U"]);
 });
+
+test("Windows panels normalize hub paths and use the installed shell for folder listing", async () => {
+  const projects = await load("projects.js", { herdr: {
+    window: () => ({ platform: "windows" }),
+    shared: () => ({ cwd: "C:\\acme", repos: [{ path: "C:\\acme\\api", name: "api" }] }),
+  } });
+  assert.equal(projects.where().cwd, "C:/acme");
+  assert.equal(projects.where().repos[0].path, "C:/acme/api");
+  const calls = [];
+  const files = await load("files.js", {
+    herdr: { exec: async (...args) => { calls.push(args); return { code: 0, stdout: "d\0api\0f\0notes.txt\0" }; } },
+    "./hub.js": { tool: async (name) => { assert.equal(name, "sh"); return "C:/Program Files/Git/usr/bin/sh.exe"; } },
+    "./projects.js": { where: () => ({ cwd: "C:/acme", repos: [] }), whereKey: () => "acme", reposOf: async () => [] },
+  });
+  let pending;
+  const cx = { spawn: (run) => { pending = run(cx); }, notify() {}, timer: { every() {} } };
+  const tree = new files.default();
+  tree.init({}, cx);
+  await pending;
+  assert.equal(calls[0][0], "C:/Program Files/Git/usr/bin/sh.exe");
+  assert.equal(calls[0][1].at(-1), "C:/acme");
+  assert.deepEqual(Array.from(tree.entries.get("C:/acme"), (e) => [e.name, e.dir]), [["api", true], ["notes.txt", false]]);
+});
