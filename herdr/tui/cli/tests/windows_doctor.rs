@@ -41,7 +41,9 @@ fn app_install_fix_uses_the_real_scripts_directory() {
     let checks = report["checks"].as_array().unwrap();
     assert_eq!(checks.iter().find(|c| c["id"] == "install.link").unwrap()["status"], "pass");
     let fix = checks.iter().find(|c| c["id"] == "app.layout").unwrap()["fix"]["command"].as_str().unwrap();
-    assert!(fix.contains(&home.path().join("scripts").to_string_lossy().to_string()), "{fix}");
+    // The runner's temp dir can be an 8.3 short path; doctor reports the long one, so match the last two components only.
+    let tail = format!("{}\\scripts", home.path().file_name().unwrap().to_string_lossy());
+    assert!(fix.contains(&tail), "{fix}");
     assert!(fix.ends_with("/cockpit.sh app install"), "{fix}");
     assert!(!fix.contains(".config/cockpit/herdr"));
 }
